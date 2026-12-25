@@ -56,15 +56,20 @@ class MikuAuthClient {
         if (sub.isBlank()) {
             return AuthResult.Error("Miku Account response was missing user ID (sub).")
         }
+        val token = callbackUri.getQueryParameter("token").orEmpty().trim()
+        if (token.isBlank()) {
+            return AuthResult.Error("Miku Account response was missing account token.")
+        }
         val name = callbackUri.getQueryParameter("name").orEmpty().trim().ifBlank { "Miku User" }
 
         return AuthResult.Success(
-            AuthAccount(
+            account = AuthAccount(
                 provider = AuthProvider.MIKU,
                 userId = sub,
                 name = name,
                 email = ""
-            )
+            ),
+            accountToken = token
         )
     }
 

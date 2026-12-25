@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="sharedpref" path="miku_auth_prefs.xml" />
+    <exclude domain="sharedpref" path="miku_secure_token_prefs.xml" />
     <exclude domain="sharedpref" path="miku_update_prefs.xml" />
 </full-backup-content>

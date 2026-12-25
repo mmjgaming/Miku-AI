@@ -104,6 +104,23 @@ fun FirstLaunchLegalScreen(
                     )
                 }
 
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("legal_data_collection_notice")
+                ) {
+                    Text(
+                        text = stringResource(R.string.legal_data_collection_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    )
+                }
+
                 OutlinedButton(
                     onClick = { CustomTabHelper.openUrl(context, MikuAiConfig.TERMS_URL) },
                     shape = RoundedCornerShape(14.dp),

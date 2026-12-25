@@ -49,7 +49,8 @@ class AiConfigurationException(message: String) : IllegalStateException(message)
 class MikuAiRepository(
     private val context: Context,
     private val remoteChatUrlProvider: () -> String = { MikuRemoteConfig.getChatUrl() },
-    private val remoteChatClient: RemoteChatClient? = null
+    private val remoteChatClient: RemoteChatClient? = null,
+    private val accountTokenProvider: () -> String? = { null }
 ) : AiRepository {
 
     private val searchHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -127,6 +128,11 @@ class MikuAiRepository(
         if (!safetyCheck.isAllowed) {
             Log.w(TAG, "Blocked unsafe prompt category=${safetyCheck.category ?: "policy"}")
             throw AiSecurity.SafetyPolicyViolationException(AiSecurity.SAFETY_BLOCK_MESSAGE)
+        }
+
+        val accountToken = accountTokenProvider()?.trim().orEmpty()
+        if (accountToken.isEmpty()) {
+            throw AiSecurity.AuthRequiredException()
         }
 
         val remoteChatUrl = AiSecurity.sanitizeHttpsUrlOrNull(remoteChatUrlProvider())
@@ -242,7 +248,8 @@ class MikuAiRepository(
                 endpointUrl = remoteChatUrl,
                 history = history,
                 prompt = promptForServer,
-                imageDataUrls = effectiveImages
+                imageDataUrls = effectiveImages,
+                accountToken = accountToken
             )
             emit(AiStreamEvent.Activity(MikuStrings.writing(language)))
             emit(AiStreamEvent.Token(remoteReply))
@@ -253,11 +260,22 @@ class MikuAiRepository(
             throw e
         } catch (e: AiSecurity.RateLimitExceededException) {
             throw e
+        } catch (e: AiSecurity.AuthRequiredException) {
+            throw e
+        } catch (e: AiSecurity.UnauthorizedException) {
+            throw e
+        } catch (e: AiSecurity.ForbiddenException) {
+            throw e
         } catch (e: Exception) {
             Log.w(
                 TAG,
                 "Remote chat request failed: " +
-                    AiSecurity.sanitizeLogMessage("${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+                    AiSecurity.sanitizeLogMessage(
+                        AiSecurity.redactSecrets(
+                            "${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                            listOf(accountToken)
+                        )
+                    )
             )
             if (e.message == MikuAiConfig.SERVER_BLOCKING_MESSAGE) {
                 throw e

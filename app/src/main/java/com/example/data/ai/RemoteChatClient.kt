@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * (defaulting to [MikuAiConfig.DEFAULT_CHAT_URL]) using the strict server contract:
  *
  * POST JSON:
- * `{"messages":[{"role":"user"|"assistant","content":"plain text"}],"images":["data:image/jpeg;base64,..."]}`
+ * `{"token":"...","messages":[{"role":"user"|"assistant","content":"plain text"}],"images":["data:image/jpeg;base64,..."]}`
  * Response JSON:
  * `{"reply":"..."}` or `{"error":"..."}`
  */
@@ -33,8 +33,14 @@ class RemoteChatClient(
         endpointUrl: String,
         history: List<ChatMessage>,
         prompt: String,
-        imageDataUrls: List<String>
+        imageDataUrls: List<String>,
+        accountToken: String
     ): String = withContext(Dispatchers.IO) {
+        val cleanToken = accountToken.trim()
+        if (cleanToken.isEmpty()) {
+            throw AiSecurity.AuthRequiredException()
+        }
+
         val safePrompt = AiSecurity.sanitizeUserPrompt(prompt)
         if (!AiSecurity.checkMessageSafety(safePrompt).isAllowed) {
             throw AiSecurity.SafetyPolicyViolationException(AiSecurity.SAFETY_BLOCK_MESSAGE)
@@ -63,6 +69,7 @@ class RemoteChatClient(
         }
 
         val payload = JSONObject().apply {
+            put("token", cleanToken)
             put("messages", messages)
             put("images", imagesArray)
         }
@@ -76,6 +83,7 @@ class RemoteChatClient(
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
+        val secretsToScrub = listOf(cleanToken)
         try {
             httpClient.newCall(request).execute().use { response ->
                 val contentType = response.header("Content-Type")
@@ -83,8 +91,18 @@ class RemoteChatClient(
                 if (AiSecurity.isHtmlResponse(contentType, rawBody)) {
                     throw IOException(MikuAiConfig.SERVER_BLOCKING_MESSAGE)
                 }
+                if (response.code == 401) {
+                    throw AiSecurity.UnauthorizedException(
+                        "Your session has expired. Please sign in again."
+                    )
+                }
+                if (response.code == 403) {
+                    val forbiddenMessage = extractErrorMessage(rawBody, secretsToScrub)
+                        .ifBlank { "Access denied. Your account cannot send messages right now." }
+                    throw AiSecurity.ForbiddenException(forbiddenMessage)
+                }
                 if (!response.isSuccessful) {
-                    throw IOException(parseRemoteError(rawBody, response.code))
+                    throw IOException(parseRemoteError(rawBody, response.code, secretsToScrub))
                 }
                 if (rawBody.isBlank()) {
                     throw IOException("Empty response from remote Miku chat server.")
@@ -98,14 +116,13 @@ class RemoteChatClient(
                 }
 
                 if (json.has("error") && !json.isNull("error")) {
-                    val errMsg = json.optJSONObject("error")?.optString("message")
-                        ?: json.optString("error")
-                    if (errMsg.isNotBlank() && errMsg != "null") {
-                        throw IOException(AiSecurity.redactSecrets(errMsg).take(400))
+                    val errMsg = extractErrorFromJson(json, secretsToScrub)
+                    if (errMsg.isNotBlank()) {
+                        throw IOException(errMsg.take(400))
                     }
                 }
 
-                val reply = AiSecurity.redactSecrets(json.optString("reply", "")).trim()
+                val reply = AiSecurity.redactSecrets(json.optString("reply", ""), secretsToScrub).trim()
                 if (reply.isBlank() || reply == "null") {
                     throw IOException("Remote Miku chat server returned an empty reply.")
                 }
@@ -145,17 +162,31 @@ class RemoteChatClient(
         }
     }
 
-    private fun parseRemoteError(rawBody: String, statusCode: Int): String {
+    private fun extractErrorFromJson(json: JSONObject, extraSecrets: Collection<String>): String {
+        val raw = json.optJSONObject("error")?.optString("message")
+            ?: json.optString("error")
+            ?: json.optString("message")
+        val cleaned = AiSecurity.redactSecrets(AiSecurity.stripUnsafeControlChars(raw), extraSecrets)
+            .trim()
+            .take(300)
+        return if (cleaned.isNotBlank() && cleaned != "null") cleaned else ""
+    }
+
+    private fun extractErrorMessage(rawBody: String, extraSecrets: Collection<String>): String {
         return try {
-            val json = JSONObject(rawBody)
-            val msg = json.optJSONObject("error")?.optString("message")
-                ?: json.optString("error")
-                ?: json.optString("message")
-            val safe = AiSecurity.redactSecrets(msg).trim().take(300)
-            if (safe.isNotBlank() && safe != "null") "HTTP $statusCode: $safe" else "HTTP $statusCode error"
+            extractErrorFromJson(JSONObject(rawBody), extraSecrets)
         } catch (_: Exception) {
-            "HTTP $statusCode error"
+            ""
         }
+    }
+
+    private fun parseRemoteError(
+        rawBody: String,
+        statusCode: Int,
+        extraSecrets: Collection<String>
+    ): String {
+        val safe = extractErrorMessage(rawBody, extraSecrets)
+        return if (safe.isNotBlank()) "HTTP $statusCode: $safe" else "HTTP $statusCode error"
     }
 
     companion object {

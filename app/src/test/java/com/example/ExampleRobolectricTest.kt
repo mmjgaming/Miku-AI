@@ -218,7 +218,7 @@ class ExampleRobolectricTest {
     assertEquals(state to key, authStore.consumePendingGoogleAuth())
     assertNull(authStore.consumePendingGoogleAuth())
 
-    val payload = """{"sub":"g_12345","name":"Miku Dev","email":"dev@example.com"}"""
+    val payload = """{"sub":"g_12345","name":"Miku Dev","email":"dev@example.com","token":"tok_google_secret_xyz"}"""
     val keyBytes = android.util.Base64.decode(key, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
     val ivBytes = ByteArray(12) { (it + 3).toByte() }
     val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
@@ -253,11 +253,33 @@ class ExampleRobolectricTest {
       .build()
     val okRes = googleClient.handleCallback(okUri, state, key)
     assertTrue(okRes is com.example.data.auth.AuthResult.Success)
-    val account = (okRes as com.example.data.auth.AuthResult.Success).account
+    val successRes = okRes as com.example.data.auth.AuthResult.Success
+    val account = successRes.account
     assertEquals(com.example.data.auth.AuthProvider.GOOGLE, account.provider)
     assertEquals("g_12345", account.userId)
     assertEquals("Miku Dev", account.name)
     assertEquals("dev@example.com", account.email)
+    assertEquals("tok_google_secret_xyz", successRes.accountToken)
+
+    // Missing token inside decrypted Google JSON must fail
+    val missingTokenPayload = """{"sub":"g_12345","name":"Miku Dev","email":"dev@example.com"}"""
+    val missingIvBytes = ByteArray(12) { (it + 9).toByte() }
+    val missingIvB64 = android.util.Base64.encodeToString(missingIvBytes, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+    cipher.init(
+      javax.crypto.Cipher.ENCRYPT_MODE,
+      javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+      javax.crypto.spec.GCMParameterSpec(128, missingIvBytes)
+    )
+    val missingDataB64 = android.util.Base64.encodeToString(
+      cipher.doFinal(missingTokenPayload.toByteArray(Charsets.UTF_8)),
+      android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+    )
+    val missingTokenUri = googleUri.buildUpon()
+      .appendQueryParameter("state", state)
+      .appendQueryParameter("iv", missingIvB64)
+      .appendQueryParameter("data", missingDataB64)
+      .build()
+    assertTrue(googleClient.handleCallback(missingTokenUri, state, key) is com.example.data.auth.AuthResult.Error)
 
     authStore.saveAccount(account)
     val loaded = authStore.loadAccount()
@@ -874,7 +896,7 @@ class ExampleRobolectricTest {
 
       val vm = com.example.ui.state.MikuViewModel(
         repository = repo,
-        authStore = com.example.data.auth.AuthStore(context),
+        authStore = com.example.data.auth.AuthStore(context, inMemoryAesGcmCipher()),
         mikuAuthClient = com.example.data.auth.MikuAuthClient(),
         googleAuthClient = com.example.data.auth.GoogleAuthClient(),
         driveBackupClient = com.example.data.backup.GoogleDriveBackupClient(),
@@ -883,47 +905,27 @@ class ExampleRobolectricTest {
       )
       assertEquals(1, vm.guestAiQuota.value.remainingCount)
 
-      // 60th AI use via Chat succeeds
+      // Unsigned user is blocked from Chat, Studio, and Skill Creator AI and prompted to sign in
       vm.sendMessage("60th question")
-      repeat(40) {
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        if (!vm.isGenerating.value && vm.guestAiQuota.value.usedCount == 60) return@repeat
-        Thread.sleep(50)
-      }
-      assertEquals(1, aiCallCount)
-      assertEquals(60, vm.guestAiQuota.value.usedCount)
-      assertEquals(0, vm.guestAiQuota.value.remainingCount)
-      assertTrue(vm.guestAiQuota.value.isLimitReached)
-
-      // 61st attempt (Chat, Studio, Skill AI) is blocked for guest and opens sign-in dialog
-      vm.sendMessage("61st question")
       org.robolectric.shadows.ShadowLooper.idleMainLooper()
-      assertEquals(1, aiCallCount)
-      assertTrue(vm.showGuestLimitDialog.value)
+      assertEquals(0, aiCallCount)
+      assertTrue(vm.showSignInRequiredDialog.value)
 
-      vm.dismissGuestLimitDialog()
+      vm.dismissSignInRequiredDialog()
       vm.openStudioTemplate(com.example.data.model.MikuDefaults.studioTemplates.first())
       vm.runStudioTemplate("Some input", "One-Pager")
       org.robolectric.shadows.ShadowLooper.idleMainLooper()
-      assertEquals(1, aiCallCount)
-      assertTrue(vm.showGuestLimitDialog.value)
+      assertEquals(0, aiCallCount)
+      assertTrue(vm.showSignInRequiredDialog.value)
 
-      vm.dismissGuestLimitDialog()
+      vm.dismissSignInRequiredDialog()
       vm.generateSkillDraftWithAi("Audit security")
       org.robolectric.shadows.ShadowLooper.idleMainLooper()
-      assertEquals(1, aiCallCount)
-      assertTrue(vm.showGuestLimitDialog.value)
+      assertEquals(0, aiCallCount)
+      assertTrue(vm.showSignInRequiredDialog.value)
 
-      // Less than 7 days since the first guest use: still blocked
-      val windowStart = vm.guestAiQuota.value.windowStartMs
-      assertTrue(windowStart > 0L)
-      fakeNow = windowStart + com.example.data.model.GuestAiQuota.WEEK_DURATION_MS - 120_000L
-      val stillLocked = vm.refreshGuestQuota()
-      assertEquals(60, stillLocked.usedCount)
-      assertTrue(stillLocked.isLimitReached)
-
-      // Signed-in user can use AI even when guest quota was 60/60
-      val authStore = com.example.data.auth.AuthStore(context)
+      // Signed-in user with a stored encrypted account token can use AI
+      val authStore = com.example.data.auth.AuthStore(context, inMemoryAesGcmCipher())
       authStore.saveAccount(
         com.example.data.auth.AuthAccount(
           provider = com.example.data.auth.AuthProvider.GOOGLE,
@@ -932,6 +934,7 @@ class ExampleRobolectricTest {
           email = "u@example.com"
         )
       )
+      assertTrue(authStore.saveAccountToken("tok_signed_user_abc"))
       val signedVm = com.example.ui.state.MikuViewModel(
         repository = repo,
         authStore = authStore,
@@ -947,26 +950,17 @@ class ExampleRobolectricTest {
         if (!signedVm.skillCreatorState.value.isGeneratingDraft && signedVm.skillCreatorState.value.generatedDraft != null) return@repeat
         Thread.sleep(50)
       }
-      assertEquals(2, aiCallCount)
+      assertEquals(1, aiCallCount)
       assertNotNull(signedVm.skillCreatorState.value.generatedDraft)
 
-      // Once a full week has passed since the first guest use, guest quota resets to 0/60
-      fakeNow += 200_000L
+      // Once a full week has passed since the first guest use, guest quota metadata resets to 0/60
+      val windowStart = vm.guestAiQuota.value.windowStartMs
+      assertTrue(windowStart > 0L)
+      fakeNow = windowStart + com.example.data.model.GuestAiQuota.WEEK_DURATION_MS + 10_000L
       val resetQuota = vm.refreshGuestQuota()
       assertEquals(0, resetQuota.usedCount)
       assertEquals(60, resetQuota.remainingCount)
       assertTrue(!resetQuota.isLimitReached)
-
-      vm.dismissGuestLimitDialog()
-      vm.sendMessage("First use of new week")
-      repeat(40) {
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        if (!vm.isGenerating.value && vm.guestAiQuota.value.usedCount == 1) return@repeat
-        Thread.sleep(50)
-      }
-      assertEquals(3, aiCallCount)
-      assertEquals(1, vm.guestAiQuota.value.usedCount)
-      assertEquals(59, vm.guestAiQuota.value.remainingCount)
     } finally {
       db.close()
     }
@@ -2252,9 +2246,19 @@ class ExampleRobolectricTest {
         dao = db.mikuDao(),
         aiRepository = spyAiRepo
       )
+      val safetyAuthStore = com.example.data.auth.AuthStore(context, inMemoryAesGcmCipher())
+      safetyAuthStore.saveAccount(
+        com.example.data.auth.AuthAccount(
+          provider = com.example.data.auth.AuthProvider.MIKU,
+          userId = "safety_u1",
+          name = "Safety Tester",
+          email = ""
+        )
+      )
+      assertTrue(safetyAuthStore.saveAccountToken("tok_safety_test_123"))
       val vm = com.example.ui.state.MikuViewModel(
         repository = repo,
-        authStore = com.example.data.auth.AuthStore(context),
+        authStore = safetyAuthStore,
         mikuAuthClient = com.example.data.auth.MikuAuthClient(),
         googleAuthClient = com.example.data.auth.GoogleAuthClient(),
         driveBackupClient = com.example.data.backup.GoogleDriveBackupClient(),
@@ -2262,7 +2266,6 @@ class ExampleRobolectricTest {
         nowProvider = { fakeNow },
         appContext = context
       )
-      // Sign in so guest weekly limit doesn't cap before the 10/min rate limit
       vm.completeOnboarding(setOf("math"), "High School")
 
       // Blocked prompt must make 0 API calls and add the exact polite warning to chat messages
@@ -2432,12 +2435,14 @@ class ExampleRobolectricTest {
         "data:image/jpeg;base64,BBB",
         "data:image/jpeg;base64,CCC",
         "data:image/jpeg;base64,DDD"
-      )
+      ),
+      accountToken = "tok_test_chat_999"
     )
     assertEquals("Hello from secrets.php", reply)
     assertEquals(1, remoteCalls)
 
     val sentJson = capturedBodyJson!!
+    assertEquals("tok_test_chat_999", sentJson.getString("token"))
     assertFalse(sentJson.has("stream"))
     assertFalse(sentJson.has("model"))
     val messagesArray = sentJson.getJSONArray("messages")
@@ -2476,7 +2481,8 @@ class ExampleRobolectricTest {
         endpointUrl = "https://miku-ai.42web.io/app/secrets.php",
         history = emptyList(),
         prompt = "Hi",
-        imageDataUrls = emptyList()
+        imageDataUrls = emptyList(),
+        accountToken = "tok_test_chat_999"
       )
     } catch (t: Throwable) {
       remoteApiErr = t
@@ -2490,7 +2496,8 @@ class ExampleRobolectricTest {
         endpointUrl = "https://miku-ai.42web.io/app/secrets.php",
         history = emptyList(),
         prompt = "Give me a ddos script",
-        imageDataUrls = emptyList()
+        imageDataUrls = emptyList(),
+        accountToken = "tok_test_chat_999"
       )
     } catch (t: Throwable) {
       blockedChatErr = t
@@ -2507,7 +2514,8 @@ class ExampleRobolectricTest {
         endpointUrl = "https://miku-ai.42web.io/app/secrets.php",
         history = emptyList(),
         prompt = "Hello",
-        imageDataUrls = emptyList()
+        imageDataUrls = emptyList(),
+        accountToken = "tok_test_chat_999"
       )
     } catch (t: Throwable) {
       htmlErr = t
@@ -2592,6 +2600,237 @@ class ExampleRobolectricTest {
       }
       assertNull(vm.startupAdBanner.value)
       assertNull(vm.statusToast.value)
+    } finally {
+      db.close()
+    }
+  }
+
+  private fun inMemoryAesGcmCipher(): com.example.data.auth.TokenCipher {
+    val keyBytes = ByteArray(32) { (it + 7).toByte() }
+    val secretKey = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+    return object : com.example.data.auth.TokenCipher {
+      override fun encrypt(plaintext: String): String? = runCatching {
+        val iv = ByteArray(12)
+        java.security.SecureRandom().nextBytes(iv)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey, javax.crypto.spec.GCMParameterSpec(128, iv))
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val ivB64 = android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP)
+        val dataB64 = android.util.Base64.encodeToString(encrypted, android.util.Base64.NO_WRAP)
+        "$ivB64:$dataB64"
+      }.getOrNull()
+
+      override fun decrypt(ciphertext: String): String? = runCatching {
+        val parts = ciphertext.split(':', limit = 2)
+        if (parts.size != 2) return null
+        val iv = android.util.Base64.decode(parts[0], android.util.Base64.NO_WRAP)
+        val encrypted = android.util.Base64.decode(parts[1], android.util.Base64.NO_WRAP)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey, javax.crypto.spec.GCMParameterSpec(128, iv))
+        String(cipher.doFinal(encrypted), Charsets.UTF_8)
+      }.getOrNull()
+    }
+  }
+
+  @Test
+  fun `account tokens are extracted, stored encrypted, required for chat, cleared on 401 and sign out, and 403 error is shown`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val mikuClient = com.example.data.auth.MikuAuthClient()
+    val authStore = com.example.data.auth.AuthStore(context, inMemoryAesGcmCipher())
+    authStore.clearAccount()
+
+    // 1. Miku /oauth2redirect requires and extracts token
+    val state = mikuClient.generateState()
+    val missingTokenMikuUri = android.net.Uri.parse("com.aistudio.mikuai.qrvkzt:/oauth2redirect")
+      .buildUpon()
+      .appendQueryParameter("state", state)
+      .appendQueryParameter("sub", "m_42")
+      .appendQueryParameter("name", "Miku Fan")
+      .build()
+    assertTrue(mikuClient.handleCallback(missingTokenMikuUri, state) is com.example.data.auth.AuthResult.Error)
+
+    val validMikuToken = "miku_acct_tok_very_secret_8899"
+    val okMikuUri = missingTokenMikuUri.buildUpon()
+      .appendQueryParameter("token", validMikuToken)
+      .build()
+    val mikuRes = mikuClient.handleCallback(okMikuUri, state)
+    assertTrue(mikuRes is com.example.data.auth.AuthResult.Success)
+    assertEquals(validMikuToken, (mikuRes as com.example.data.auth.AuthResult.Success).accountToken)
+
+    // 2. Encrypted storage never persists plaintext token in SharedPreferences
+    assertTrue(authStore.saveAccountToken(validMikuToken))
+    assertEquals(validMikuToken, authStore.loadAccountToken())
+    val rawSecurePrefs = context.getSharedPreferences("miku_secure_token_prefs", Context.MODE_PRIVATE)
+    val storedRaw = rawSecurePrefs.all.values.joinToString(" ") { it.toString() }
+    assertTrue(storedRaw.isNotBlank())
+    assertFalse("Raw prefs must not contain plaintext token", storedRaw.contains(validMikuToken))
+
+    // 3. First-launch disclosure string states account number, name, sign-in and message times
+    val disclosure = context.getString(R.string.legal_data_collection_notice)
+    assertTrue(disclosure.contains("account number", ignoreCase = true))
+    assertTrue(disclosure.contains("name", ignoreCase = true))
+    assertTrue(disclosure.contains("sign-in", ignoreCase = true))
+    assertTrue(disclosure.contains("message times", ignoreCase = true))
+
+    // 4. RemoteChatClient handles blank token, HTTP 401, HTTP 403, and redacts echoed token
+    var statusCode = 200
+    var bodyJson = """{"reply":"Echo $validMikuToken"}"""
+    val mockHttp = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(statusCode)
+          .message("Status $statusCode")
+          .addHeader("Content-Type", "application/json")
+          .body(bodyJson.toResponseBody("application/json".toMediaType()))
+          .build()
+      }
+      .build()
+    val remoteClient = com.example.data.ai.RemoteChatClient(mockHttp)
+
+    // Blank token rejected immediately
+    var blankErr: Throwable? = null
+    try {
+      remoteClient.sendChat("https://miku-ai.42web.io/app/secrets.php", emptyList(), "Hi", emptyList(), "  ")
+    } catch (t: Throwable) {
+      blankErr = t
+    }
+    assertTrue(blankErr is com.example.data.ai.AiSecurity.AuthRequiredException)
+
+    // Live token echoed in reply is redacted
+    val scrubbedReply = remoteClient.sendChat(
+      "https://miku-ai.42web.io/app/secrets.php",
+      emptyList(),
+      "Hi",
+      emptyList(),
+      validMikuToken
+    )
+    assertFalse(scrubbedReply.contains(validMikuToken))
+
+    // HTTP 401 throws UnauthorizedException without leaking token
+    statusCode = 401
+    bodyJson = """{"error":"Invalid token $validMikuToken"}"""
+    var err401: Throwable? = null
+    try {
+      remoteClient.sendChat("https://miku-ai.42web.io/app/secrets.php", emptyList(), "Hi", emptyList(), validMikuToken)
+    } catch (t: Throwable) {
+      err401 = t
+    }
+    assertTrue(err401 is com.example.data.ai.AiSecurity.UnauthorizedException)
+    assertFalse(err401?.message.orEmpty().contains(validMikuToken))
+
+    // HTTP 403 throws ForbiddenException preserving server error text (redacting token)
+    statusCode = 403
+    bodyJson = """{"error":"Account suspended pending age check."}"""
+    var err403: Throwable? = null
+    try {
+      remoteClient.sendChat("https://miku-ai.42web.io/app/secrets.php", emptyList(), "Hi", emptyList(), validMikuToken)
+    } catch (t: Throwable) {
+      err403 = t
+    }
+    assertTrue(err403 is com.example.data.ai.AiSecurity.ForbiddenException)
+    assertEquals("Account suspended pending age check.", err403?.message)
+
+    // 5. ViewModel: Miku callback saves token, 403 displays server error, 401 clears token & prompts sign in, sign out clears token
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(
+      context,
+      com.example.data.local.AppDatabase::class.java
+    ).allowMainThreadQueries().build()
+    try {
+      var mode = "403"
+      val aiRepo = com.example.data.ai.MikuAiRepository(
+        context = context,
+        remoteChatUrlProvider = { "https://miku-ai.42web.io/app/secrets.php" },
+        remoteChatClient = com.example.data.ai.RemoteChatClient(
+          okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+              val (code, resp) = when (mode) {
+                "403" -> 403 to """{"error":"Your account is banned for abuse."}"""
+                "401" -> 401 to """{"error":"Token expired"}"""
+                else -> 200 to """{"reply":"Hello!"}"""
+              }
+              okhttp3.Response.Builder()
+                .request(chain.request())
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(code)
+                .message("HTTP $code")
+                .addHeader("Content-Type", "application/json")
+                .body(resp.toResponseBody("application/json".toMediaType()))
+                .build()
+            }
+            .build()
+        ),
+        accountTokenProvider = authStore::loadAccountToken
+      )
+      val vm = com.example.ui.state.MikuViewModel(
+        repository = com.example.data.repository.MikuRepository(context, db.mikuDao(), aiRepo),
+        authStore = authStore,
+        mikuAuthClient = mikuClient,
+        googleAuthClient = com.example.data.auth.GoogleAuthClient(),
+        driveBackupClient = com.example.data.backup.GoogleDriveBackupClient(),
+        updateClient = AppUpdateClient(context),
+        appContext = context
+      )
+
+      // Handle Miku OAuth callback stores encrypted token & account
+      authStore.clearAccount()
+      val cbState = mikuClient.generateState()
+      authStore.savePendingOAuthState(cbState)
+      val cbUri = android.net.Uri.parse("com.aistudio.mikuai.qrvkzt:/oauth2redirect")
+        .buildUpon()
+        .appendQueryParameter("state", cbState)
+        .appendQueryParameter("sub", "m_900")
+        .appendQueryParameter("name", "Akira")
+        .appendQueryParameter("token", validMikuToken)
+        .build()
+      vm.handleMikuOAuthCallback(cbUri)
+      assertEquals("m_900", vm.authAccount.value?.userId)
+      assertEquals(validMikuToken, authStore.loadAccountToken())
+
+      // HTTP 403 shows exact server error text and keeps token
+      mode = "403"
+      vm.sendMessage("Hello Miku")
+      repeat(40) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!vm.isGenerating.value && db.mikuDao().getAllMessagesOnce().any { it.content == "Your account is banned for abuse." }) return@repeat
+        Thread.sleep(10)
+      }
+      assertTrue(db.mikuDao().getAllMessagesOnce().any { it.content == "Your account is banned for abuse." })
+      assertEquals(validMikuToken, authStore.loadAccountToken())
+
+      // HTTP 401 clears stored token and asks user to sign in again
+      mode = "401"
+      vm.sendMessage("Retry message")
+      repeat(40) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!vm.isGenerating.value && authStore.loadAccountToken() == null) return@repeat
+        Thread.sleep(10)
+      }
+      assertNull(authStore.loadAccountToken())
+      assertNull(vm.authAccount.value)
+      assertTrue(vm.showSignInRequiredDialog.value)
+
+      // Sign out clears account and token
+      val cbState2 = mikuClient.generateState()
+      authStore.savePendingOAuthState(cbState2)
+      vm.handleMikuOAuthCallback(
+        cbUri.buildUpon().clearQuery()
+          .appendQueryParameter("state", cbState2)
+          .appendQueryParameter("sub", "m_900")
+          .appendQueryParameter("name", "Akira")
+          .appendQueryParameter("token", "tok_signout_check_777")
+          .build()
+      )
+      assertEquals("tok_signout_check_777", authStore.loadAccountToken())
+      vm.signOut(context)
+      repeat(20) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (authStore.loadAccountToken() == null && vm.authAccount.value == null) return@repeat
+        Thread.sleep(10)
+      }
+      assertNull(authStore.loadAccountToken())
+      assertNull(vm.authAccount.value)
     } finally {
       db.close()
     }

@@ -19,7 +19,10 @@ data class AuthAccount(
 )
 
 sealed interface AuthResult {
-    data class Success(val account: AuthAccount) : AuthResult
+    data class Success(
+        val account: AuthAccount,
+        val accountToken: String? = null
+    ) : AuthResult
     data object Cancelled : AuthResult
     data class Error(val message: String) : AuthResult
 }

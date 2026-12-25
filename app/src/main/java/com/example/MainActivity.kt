@@ -28,7 +28,11 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MikuViewModel by viewModels {
         val database = AppDatabase.getInstance(applicationContext)
-        val aiRepository = MikuAiRepository(applicationContext)
+        val authStore = AuthStore(applicationContext)
+        val aiRepository = MikuAiRepository(
+            context = applicationContext,
+            accountTokenProvider = authStore::loadAccountToken
+        )
         val repository = MikuRepository(
             context = applicationContext,
             dao = database.mikuDao(),
@@ -36,7 +40,7 @@ class MainActivity : ComponentActivity() {
         )
         MikuViewModelFactory(
             repository = repository,
-            authStore = AuthStore(applicationContext),
+            authStore = authStore,
             mikuAuthClient = MikuAuthClient(),
             googleAuthClient = GoogleAuthClient(),
             driveBackupClient = GoogleDriveBackupClient(),

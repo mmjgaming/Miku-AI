@@ -104,16 +104,21 @@ class GoogleAuthClient {
             if (sub.isBlank()) {
                 return AuthResult.Error("Google sign-in failed: missing user ID (sub).")
             }
+            val token = obj.optString("token").trim()
+            if (token.isBlank()) {
+                return AuthResult.Error("Google sign-in failed: missing account token.")
+            }
             val email = obj.optString("email").trim()
             val name = obj.optString("name").trim().ifBlank { email.ifBlank { "Google User" } }
 
             AuthResult.Success(
-                AuthAccount(
+                account = AuthAccount(
                     provider = AuthProvider.GOOGLE,
                     userId = sub,
                     name = name,
                     email = email
-                )
+                ),
+                accountToken = token
             )
         } catch (_: Exception) {
             AuthResult.Error("Google sign-in failed: could not decrypt user profile.")

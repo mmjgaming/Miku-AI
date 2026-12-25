@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -32,6 +34,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +56,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ai.MikuAiConfig
 import com.example.data.auth.AuthProvider
 import com.example.data.auth.CustomTabHelper
 import com.example.data.model.AppLanguage
@@ -136,6 +141,8 @@ fun MikuApp(viewModel: MikuViewModel) {
     val showMikuProGate by viewModel.showMikuProGate.collectAsStateWithLifecycle()
     val guestAiQuota by viewModel.guestAiQuota.collectAsStateWithLifecycle()
     val showGuestLimitDialog by viewModel.showGuestLimitDialog.collectAsStateWithLifecycle()
+    val showSignInRequiredDialog by viewModel.showSignInRequiredDialog.collectAsStateWithLifecycle()
+    val signInRequiredReason by viewModel.signInRequiredReason.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
@@ -586,6 +593,60 @@ fun MikuApp(viewModel: MikuViewModel) {
                 viewModel.signInWithGoogle(context)
             },
             onDismiss = viewModel::dismissGuestLimitDialog
+        )
+    }
+
+    if (showSignInRequiredDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissSignInRequiredDialog,
+            title = { Text(text = stringResource(R.string.sign_in_required_title)) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = signInRequiredReason ?: stringResource(R.string.sign_in_required_default),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.dismissSignInRequiredDialog()
+                            viewModel.signInWithGoogle(context)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("signin_required_google_button")
+                    ) {
+                        Text(text = "Sign in with Google")
+                    }
+                    TextButton(
+                        onClick = {
+                            CustomTabHelper.openUrl(context, MikuAiConfig.TERMS_URL)
+                        },
+                        modifier = Modifier.testTag("signin_required_terms_button")
+                    ) {
+                        Text(text = stringResource(R.string.terms_privacy_label))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissSignInRequiredDialog()
+                        viewModel.startMikuAuth(context)
+                    },
+                    modifier = Modifier.testTag("signin_required_miku_button")
+                ) {
+                    Text(text = "Sign in with Miku")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissSignInRequiredDialog) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            },
+            modifier = Modifier.testTag("signin_required_dialog")
         )
     }
 

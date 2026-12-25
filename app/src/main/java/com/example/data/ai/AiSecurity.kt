@@ -40,6 +40,18 @@ object AiSecurity {
         message: String
     ) : IOException(message)
 
+    class AuthRequiredException(
+        message: String = "Please sign in to chat with Miku AI."
+    ) : IOException(message)
+
+    class UnauthorizedException(
+        message: String = "Your session has expired. Please sign in again."
+    ) : IOException(message)
+
+    class ForbiddenException(
+        message: String
+    ) : IOException(message)
+
     data class SafetyCheckResult(
         val isAllowed: Boolean,
         val category: String? = null,
@@ -158,7 +170,8 @@ object AiSecurity {
         Regex("gh[pousr]_[A-Za-z0-9]{16,}"),
         Regex("(?i)(authorization\\s*[:=]\\s*(?:bearer\\s+)?)[^\\s,;\"']+"),
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=\\-]{12,}"),
-        Regex("(?i)((?:api[_\\-]?key|openrouter[_\\-]?api[_\\-]?key|miku[_\\-]?ai[_\\-]?api[_\\-]?key|tavily[_\\-]?api[_\\-]?key|langsearch[_\\-]?api[_\\-]?key)\\s*[:=]\\s*[\"']?)[^\\s,;\"'&}]{6,}")
+        Regex("(?i)((?:api[_\\-]?key|openrouter[_\\-]?api[_\\-]?key|miku[_\\-]?ai[_\\-]?api[_\\-]?key|tavily[_\\-]?api[_\\-]?key|langsearch[_\\-]?api[_\\-]?key)\\s*[:=]\\s*[\"']?)[^\\s,;\"'&}]{6,}"),
+        Regex("(?i)(\"?(?:account[_\\-]?token|token)\"?\\s*[:=]\\s*[\"']?)[^\\s,;\"'&}]{6,}")
     )
 
     private val BLOCKED_HOST_SUFFIXES = listOf(
@@ -283,11 +296,16 @@ object AiSecurity {
      * Redacts configured runtime API keys, recognized key formats, and bearer tokens
      * from user-facing messages, error cards, and logs.
      */
-    fun redactSecrets(text: String): String {
+    fun redactSecrets(text: String, extraSecrets: Collection<String> = emptyList()): String {
         var result = text
         MikuAiConfig.configuredSecretValues().forEach { secret ->
-            if (result.contains(secret)) {
+            if (secret.isNotEmpty() && result.contains(secret)) {
                 result = result.replace(secret, "[REDACTED_KEY]")
+            }
+        }
+        extraSecrets.forEach { secret ->
+            if (secret.isNotBlank() && result.contains(secret)) {
+                result = result.replace(secret, "[REDACTED_TOKEN]")
             }
         }
         SECRET_PATTERNS.forEach { pattern ->

@@ -306,6 +306,12 @@ class MikuViewModel(
     private val _showGuestLimitDialog = MutableStateFlow(false)
     val showGuestLimitDialog: StateFlow<Boolean> = _showGuestLimitDialog.asStateFlow()
 
+    private val _showSignInRequiredDialog = MutableStateFlow(false)
+    val showSignInRequiredDialog: StateFlow<Boolean> = _showSignInRequiredDialog.asStateFlow()
+
+    private val _signInRequiredReason = MutableStateFlow<String?>(null)
+    val signInRequiredReason: StateFlow<String?> = _signInRequiredReason.asStateFlow()
+
     private var pendingUnlockMikuPro = false
 
     val isSignedInWithMiku: Boolean
@@ -1217,15 +1223,42 @@ class MikuViewModel(
         _showGuestLimitDialog.value = false
     }
 
+    fun dismissSignInRequiredDialog() {
+        _showSignInRequiredDialog.value = false
+        _signInRequiredReason.value = null
+    }
+
+    private fun hasValidAccountToken(): Boolean =
+        _authAccount.value != null && !authStore.loadAccountToken().isNullOrBlank()
+
+    private fun requireChatSignIn(
+        reason: String = "Please sign in with your Miku Account or Google to chat with Miku AI."
+    ): Boolean {
+        if (hasValidAccountToken()) return true
+        _signInRequiredReason.value = reason
+        _showSignInRequiredDialog.value = true
+        return false
+    }
+
+    private fun handleSessionExpired(message: String) {
+        authStore.clearAccountToken()
+        authStore.clearAccount()
+        _authAccount.value = null
+        _authError.value = message
+        pendingUnlockMikuPro = false
+        if (MikuDefaults.requiresMikuAuth(_activePersonaId.value)) {
+            _activePersonaId.value = MikuDefaults.CORE_PERSONA_ID
+            repository.saveActivePersonaId(MikuDefaults.CORE_PERSONA_ID)
+        }
+        _signInRequiredReason.value = message
+        _showSignInRequiredDialog.value = true
+        refreshGuestQuota()
+    }
+
     fun refreshGuestQuota(): GuestAiQuota {
         val refreshed = repository.loadGuestAiQuota(nowProvider())
         _guestAiQuota.value = refreshed
         return refreshed
-    }
-
-    private fun isGuestLimitReached(): Boolean {
-        if (_authAccount.value != null) return false
-        return refreshGuestQuota().isLimitReached
     }
 
     private fun consumeGuestAiUseIfNeeded() {
@@ -1272,9 +1305,24 @@ class MikuViewModel(
         _authError.value = null
         when (val result = mikuAuthClient.handleCallback(uri, expectedState)) {
             is AuthResult.Success -> {
+                val token = result.accountToken?.trim().orEmpty()
+                if (token.isEmpty()) {
+                    pendingUnlockMikuPro = false
+                    _authError.value = "Miku Account sign-in failed: missing account token."
+                    _currentDestination.value = AppDestination.SETTINGS
+                    return
+                }
+                if (!authStore.saveAccountToken(token)) {
+                    pendingUnlockMikuPro = false
+                    _authError.value = "Could not securely save your sign-in token on this device."
+                    _currentDestination.value = AppDestination.SETTINGS
+                    return
+                }
                 authStore.saveAccount(result.account)
                 _authAccount.value = result.account
                 _showGuestLimitDialog.value = false
+                _showSignInRequiredDialog.value = false
+                _signInRequiredReason.value = null
                 refreshGuestQuota()
                 if (pendingUnlockMikuPro) {
                     pendingUnlockMikuPro = false
@@ -2117,9 +2165,22 @@ class MikuViewModel(
         _authError.value = null
         when (val result = googleAuthClient.handleCallback(uri, expectedState, key)) {
             is AuthResult.Success -> {
+                val token = result.accountToken?.trim().orEmpty()
+                if (token.isEmpty()) {
+                    _authError.value = "Google sign-in failed: missing account token."
+                    _currentDestination.value = AppDestination.SETTINGS
+                    return
+                }
+                if (!authStore.saveAccountToken(token)) {
+                    _authError.value = "Could not securely save your sign-in token on this device."
+                    _currentDestination.value = AppDestination.SETTINGS
+                    return
+                }
                 authStore.saveAccount(result.account)
                 _authAccount.value = result.account
                 _showGuestLimitDialog.value = false
+                _showSignInRequiredDialog.value = false
+                _signInRequiredReason.value = null
                 refreshGuestQuota()
                 _statusToast.value = "Signed in as ${result.account.name}"
             }
@@ -2135,9 +2196,12 @@ class MikuViewModel(
 
     fun signOut(@Suppress("UNUSED_PARAMETER") context: Context) {
         viewModelScope.launch {
+            authStore.clearAccountToken()
             authStore.clearAccount()
             _authAccount.value = null
             _authError.value = null
+            _showSignInRequiredDialog.value = false
+            _signInRequiredReason.value = null
             pendingUnlockMikuPro = false
             if (MikuDefaults.requiresMikuAuth(_activePersonaId.value)) {
                 _activePersonaId.value = MikuDefaults.CORE_PERSONA_ID
@@ -2326,8 +2390,7 @@ class MikuViewModel(
         if (trimmed.isEmpty() && imageUris.isEmpty()) return
         if (_isGenerating.value) return
 
-        if (isGuestLimitReached()) {
-            _showGuestLimitDialog.value = true
+        if (!requireChatSignIn()) {
             return
         }
 
@@ -2683,10 +2746,22 @@ class MikuViewModel(
             } catch (e: Exception) {
                 stopStatusTimers()
                 val isSafetyViolation = e is AiSecurity.SafetyPolicyViolationException
-                val msgText = if (isSafetyViolation) {
-                    AiSecurity.SAFETY_BLOCK_MESSAGE
-                } else {
-                    AiSecurity.sanitizeErrorForUi(e, "Request failed.")
+                val isAuthExpired = e is AiSecurity.UnauthorizedException || e is AiSecurity.AuthRequiredException
+                val isForbidden = e is AiSecurity.ForbiddenException
+                val msgText = when {
+                    isSafetyViolation -> AiSecurity.SAFETY_BLOCK_MESSAGE
+                    isAuthExpired -> AiSecurity.sanitizeErrorForUi(
+                        e,
+                        "Your session has expired. Please sign in again."
+                    )
+                    isForbidden -> AiSecurity.sanitizeErrorForUi(
+                        e,
+                        "Access denied. Your account cannot send messages right now."
+                    )
+                    else -> AiSecurity.sanitizeErrorForUi(e, "Request failed.")
+                }
+                if (isAuthExpired) {
+                    handleSessionExpired(msgText)
                 }
                 if (convId.isNotBlank()) {
                     repository.saveMessage(
@@ -2696,7 +2771,12 @@ class MikuViewModel(
                             content = msgText,
                             isError = !isSafetyViolation,
                             personaName = persona.name,
-                            modeLabel = if (isSafetyViolation) "Safety Filter" else mode.label
+                            modeLabel = when {
+                                isSafetyViolation -> "Safety Filter"
+                                isAuthExpired -> "Sign in required"
+                                isForbidden -> "Account Notice"
+                                else -> mode.label
+                            }
                         )
                     )
                 } else {
@@ -2704,7 +2784,12 @@ class MikuViewModel(
                 }
                 _liveStatus.value = LiveAiStatus(
                     kind = StatusKind.ERROR,
-                    message = if (isSafetyViolation) "Blocked by safety filter" else MikuStrings.errorStatus(lang),
+                    message = when {
+                        isSafetyViolation -> "Blocked by safety filter"
+                        isAuthExpired -> "Sign in required"
+                        isForbidden -> "Account restricted"
+                        else -> MikuStrings.errorStatus(lang)
+                    },
                     elapsedText = "",
                     showProgress = false
                 )
@@ -2725,8 +2810,7 @@ class MikuViewModel(
 
     fun regenerateLastReply() {
         if (_isGenerating.value) return
-        if (isGuestLimitReached()) {
-            _showGuestLimitDialog.value = true
+        if (!requireChatSignIn()) {
             return
         }
         val messages = activeMessages.value
@@ -2775,8 +2859,7 @@ class MikuViewModel(
 
     fun retryErrorMessage(errorMessage: ChatMessage) {
         if (_isGenerating.value) return
-        if (isGuestLimitReached()) {
-            _showGuestLimitDialog.value = true
+        if (!requireChatSignIn()) {
             return
         }
         val messages = activeMessages.value
@@ -2885,8 +2968,8 @@ class MikuViewModel(
 
     fun runStudioTemplate(input: String, option: String) {
         val template = _activeStudioTemplate.value ?: return
-        if (isGuestLimitReached()) {
-            _showGuestLimitDialog.value = true
+        if (!requireChatSignIn()) {
+            _studioRunnerState.value = StudioRunnerState.Error("Please sign in to use Miku AI Studio.")
             return
         }
         if (input.isBlank()) {
@@ -2933,6 +3016,18 @@ class MikuViewModel(
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AiSecurity.UnauthorizedException) {
+                val msg = AiSecurity.sanitizeErrorForUi(e, "Your session has expired. Please sign in again.")
+                handleSessionExpired(msg)
+                _studioRunnerState.value = StudioRunnerState.Error(msg)
+            } catch (e: AiSecurity.AuthRequiredException) {
+                val msg = AiSecurity.sanitizeErrorForUi(e, "Please sign in to chat with Miku AI.")
+                handleSessionExpired(msg)
+                _studioRunnerState.value = StudioRunnerState.Error(msg)
+            } catch (e: AiSecurity.ForbiddenException) {
+                _studioRunnerState.value = StudioRunnerState.Error(
+                    AiSecurity.sanitizeErrorForUi(e, "Access denied. Your account cannot send messages right now.")
+                )
             } catch (e: Exception) {
                 _studioRunnerState.value = StudioRunnerState.Error(
                     AiSecurity.sanitizeErrorForUi(e, "Failed to generate Studio output.")
@@ -3146,11 +3241,10 @@ class MikuViewModel(
     fun generateSkillDraftWithAi(goal: String) {
         val cleanGoal = goal.trim()
         if (cleanGoal.isBlank() || _skillCreatorState.value.isGeneratingDraft) return
-        if (isGuestLimitReached()) {
-            _showGuestLimitDialog.value = true
+        if (!requireChatSignIn()) {
             _skillCreatorState.value = SkillCreatorUiState(
                 isGeneratingDraft = false,
-                errorMessage = "Weekly free AI limit (${GuestAiQuota.GUEST_WEEKLY_LIMIT}/${GuestAiQuota.GUEST_WEEKLY_LIMIT}) reached. Sign in for unlimited access."
+                errorMessage = "Please sign in with your Miku Account or Google to chat with Miku AI."
             )
             return
         }
@@ -3184,6 +3278,28 @@ class MikuViewModel(
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AiSecurity.UnauthorizedException) {
+                val msg = AiSecurity.sanitizeErrorForUi(e, "Your session has expired. Please sign in again.")
+                handleSessionExpired(msg)
+                _skillCreatorState.value = SkillCreatorUiState(
+                    isGeneratingDraft = false,
+                    errorMessage = msg
+                )
+            } catch (e: AiSecurity.AuthRequiredException) {
+                val msg = AiSecurity.sanitizeErrorForUi(e, "Please sign in to chat with Miku AI.")
+                handleSessionExpired(msg)
+                _skillCreatorState.value = SkillCreatorUiState(
+                    isGeneratingDraft = false,
+                    errorMessage = msg
+                )
+            } catch (e: AiSecurity.ForbiddenException) {
+                _skillCreatorState.value = SkillCreatorUiState(
+                    isGeneratingDraft = false,
+                    errorMessage = AiSecurity.sanitizeErrorForUi(
+                        e,
+                        "Access denied. Your account cannot send messages right now."
+                    )
+                )
             } catch (e: Exception) {
                 _skillCreatorState.value = SkillCreatorUiState(
                     isGeneratingDraft = false,

@@ -9,9 +9,12 @@
     <string name="ad_banner_close">Dismiss ad</string>
     <string name="legal_first_launch_title">Welcome to Miku AI</string>
     <string name="legal_first_launch_body">Before you start using Miku AI, please confirm your age and review our Terms &amp; Privacy policy.</string>
+    <string name="legal_data_collection_notice">To prevent abuse, your account number, name, sign-in time, and message times are recorded.</string>
     <string name="legal_age_terms_checkbox">I am 18 or older and accept the Terms</string>
     <string name="legal_continue">Continue</string>
     <string name="terms_privacy_label">Terms &amp; Privacy</string>
+    <string name="sign_in_required_title">Sign in required</string>
+    <string name="sign_in_required_default">Please sign in with your Miku Account or Google to chat with Miku AI.</string>
     <string name="chat_disclaimer">Disclaimer: AI can make mistakes. Verify important info and consult a professional for medical, legal, or financial advice. Illegal use is strictly prohibited.</string>
     <string name="force_update_title">Update required</string>
     <string name="force_update_message">Miku AI %1$s or newer is required to continue using the app. Update from the latest release to proceed.</string>
