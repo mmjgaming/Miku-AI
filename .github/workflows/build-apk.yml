@@ -1,0 +1,197 @@
+name: Build Miku AI APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Configure Android SDK (API 37.0)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "${GITHUB_ENV}"
+
+          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "${SDKMANAGER}" ]; then
+            echo "sdkmanager not found under ${SDK_ROOT}/cmdline-tools"
+            exit 1
+          fi
+          echo "Using initial sdkmanager: ${SDKMANAGER}"
+
+          # Accept licenses first
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+
+          # Refresh cmdline-tools if possible so API 37 packages resolve properly
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "cmdline-tools;latest" "platform-tools" || true
+          if [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            echo "Switched to refreshed sdkmanager: ${SDKMANAGER}"
+          fi
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+
+          # Resolve exact API 37 platform package id (37.0 vs 37)
+          PLATFORM_PKG="platforms;android-37.0"
+          AVAILABLE="$("${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --list 2>/dev/null || true)"
+          if ! echo "${AVAILABLE}" | grep -q "platforms;android-37.0"; then
+            ALT_PLATFORM="$(echo "${AVAILABLE}" | awk '{print $1}' | grep -E '^platforms;android-37' | head -n 1)"
+            if [ -n "${ALT_PLATFORM}" ]; then
+              PLATFORM_PKG="${ALT_PLATFORM}"
+            fi
+          fi
+
+          BUILD_TOOLS_PKG="build-tools;37.0.0"
+          if ! echo "${AVAILABLE}" | grep -q "build-tools;37.0.0"; then
+            ALT_BT="$(echo "${AVAILABLE}" | awk '{print $1}' | grep -E '^build-tools;(37|36)\.' | sort -V | tail -n 1)"
+            if [ -n "${ALT_BT}" ]; then
+              BUILD_TOOLS_PKG="${ALT_BT}"
+            fi
+          fi
+
+          echo "Installing: ${PLATFORM_PKG} and ${BUILD_TOOLS_PKG}"
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "${PLATFORM_PKG}" "${BUILD_TOOLS_PKG}"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
+            echo "Using DEBUG_KEYSTORE_BASE64 secret"
+            printf "%s" "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > debug.keystore
+          elif [ -s debug.keystore.base64 ]; then
+            echo "Using repository debug.keystore.base64"
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "::warning::debug.keystore.base64 not found; generating ephemeral keystore (in-place updates across runs will conflict)"
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA256:' || true
+
+      - name: Create .env from GitHub Secrets
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          LANGSEARCH_API_KEY: ${{ secrets.LANGSEARCH_API_KEY }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          printf "TAVILY_API_KEY=%s\n" "${TAVILY_API_KEY:-MY_TAVILY_API_KEY}" > .env
+          printf "LANGSEARCH_API_KEY=%s\n" "${LANGSEARCH_API_KEY:-MY_LANGSEARCH_API_KEY}" >> .env
+          printf "GITHUB_REPO=%s\n" "${GITHUB_REPO:-MY_GITHUB_REPO}" >> .env
+
+      - name: Prepare and verify Firebase Google Services config
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -s app/google-services.json ]; then
+            if [ -n "${GOOGLE_SERVICES_JSON}" ]; then
+              if printf "%s" "${GOOGLE_SERVICES_JSON}" | grep -q '"project_info"'; then
+                echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON secret"
+                printf "%s\n" "${GOOGLE_SERVICES_JSON}" > app/google-services.json
+              else
+                echo "Decoding app/google-services.json from GOOGLE_SERVICES_JSON secret (base64)"
+                printf "%s" "${GOOGLE_SERVICES_JSON}" | tr -d '\r\n ' | base64 -d > app/google-services.json
+              fi
+            elif [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
+              echo "Decoding app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+              printf "%s" "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            fi
+          fi
+
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::app/google-services.json is missing in the GitHub repo (AI Studio omits it when pushing to GitHub). Add repository secret GOOGLE_SERVICES_JSON (paste the contents of app/google-services.json) or GOOGLE_SERVICES_JSON_BASE64 in GitHub -> Settings -> Secrets and variables -> Actions, then re-run."
+            exit 1
+          fi
+          if ! python3 -m json.tool app/google-services.json >/dev/null 2>&1; then
+            echo "::error::app/google-services.json is not valid JSON. Check your GOOGLE_SERVICES_JSON secret."
+            exit 1
+          fi
+          if ! grep -q '"client_type"[[:space:]]*:[[:space:]]*3' app/google-services.json; then
+            echo "::error::app/google-services.json is missing a Web OAuth client (client_type: 3) required to generate default_web_client_id."
+            exit 1
+          fi
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify default_web_client_id in APK
+        run: |
+          AAPT2="$(find "${ANDROID_SDK_ROOT}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "${AAPT2}" ] && ! "${AAPT2}" dump resources app/build/outputs/apk/debug/app-debug.apk | grep -q "string/default_web_client_id"; then
+            echo "::error::default_web_client_id is missing from app-debug.apk resources.arsc!"
+            exit 1
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Miku-AI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+          github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION_NAME="$(grep -E 'versionName[[:space:]]*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+            if [ -z "${VERSION_NAME}" ]; then
+              echo "Could not read versionName from app/build.gradle.kts"
+              exit 1
+            fi
+            TAG="v${VERSION_NAME#v}"
+          fi
+          echo "Publishing release ${TAG}"
+          APK_OUT="Miku-AI-${TAG}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "${APK_OUT}"
+          CLEAN_VER="${TAG#v}"
+          cat > version.json <<EOF
+          {
+            "version": "${CLEAN_VER}",
+            "tag_name": "${TAG}",
+            "download_url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_OUT}",
+            "html_url": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}",
+            "notes": "Miku AI ${TAG} is ready to download."
+          }
+          EOF
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_OUT}" version.json --clobber
+          else
+            gh release create "${TAG}" "${APK_OUT}" version.json \
+              --target "${GITHUB_SHA}" \
+              --title "Miku AI ${TAG}" \
+              --generate-notes
+          fi
+

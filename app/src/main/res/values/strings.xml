@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Miku AI</string>
+    <string name="tagline">Studio Intelligence</string>
+    <string name="api_notice_banner">Connected to Miku Cloud AI server</string>
+    <string name="api_notice_short">Miku Cloud AI active</string>
+    <string name="api_notice_detail">Miku AI sends chat requests directly through the configured Miku Cloud server without storing AI keys inside the app.</string>
+    <string name="ad_banner_label">Ad</string>
+    <string name="ad_banner_close">Dismiss ad</string>
+    <string name="legal_first_launch_title">Welcome to Miku AI</string>
+    <string name="legal_first_launch_body">Before you start using Miku AI, please confirm your age and review our Terms &amp; Privacy policy.</string>
+    <string name="legal_age_terms_checkbox">I am 18 or older and accept the Terms</string>
+    <string name="legal_continue">Continue</string>
+    <string name="terms_privacy_label">Terms &amp; Privacy</string>
+    <string name="chat_disclaimer">Disclaimer: AI can make mistakes. Verify important info and consult a professional for medical, legal, or financial advice. Illegal use is strictly prohibited.</string>
+    <string name="force_update_title">Update required</string>
+    <string name="force_update_message">Miku AI %1$s or newer is required to continue using the app. Update from the latest release to proceed.</string>
+    <string name="force_update_button">Update</string>
+
+    <!-- Navigation -->
+    <string name="nav_chat">Chat</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Chat -->
+    <string name="chat_input_placeholder">Ask Miku anything (English or বাংলা)…</string>
+    <string name="chat_send">Send message</string>
+    <string name="chat_stop">Stop generating</string>
+    <string name="chat_attach_image">Attach image</string>
+    <string name="chat_remove_image">Remove image</string>
+    <string name="chat_new">New chat</string>
+    <string name="chat_pin">Pin conversation</string>
+    <string name="chat_unpin">Unpin conversation</string>
+    <string name="chat_copy">Copy text</string>
+    <string name="chat_regenerate">Regenerate reply</string>
+    <string name="chat_copied">Copied to clipboard</string>
+    <string name="chat_welcome_title">Ready when you are.</string>
+    <string name="chat_welcome_subtitle">Ask anything in English or বাংলা, solve math problems, inspect code, analyze images, or toggle Web Search.</string>
+
+    <!-- Studio -->
+    <string name="studio_title">Prompt Studio</string>
+    <string name="studio_subtitle">Structured workflows powered by Miku AI</string>
+    <string name="studio_generate">Generate</string>
+    <string name="studio_save_library">Save to Library</string>
+    <string name="studio_continue_chat">Continue in Chat</string>
+    <string name="studio_saved">Saved to Library</string>
+
+    <!-- Library -->
+    <string name="library_title">Library</string>
+    <string name="library_search_hint">Search chats &amp; studio outputs…</string>
+    <string name="library_empty_title">Your workspace is quiet</string>
+    <string name="library_empty_subtitle">Start a conversation or save a Studio creation to keep it stored on your device.</string>
+    <string name="library_delete_title">Delete item?</string>
+    <string name="library_delete_message">This will permanently remove it from your device.</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_stop">Stop</string>
+
+    <!-- Settings & Personas -->
+    <string name="settings_title">Personas &amp; Settings</string>
+    <string name="personas_section">AI Personas</string>
+    <string name="persona_create">New Persona</string>
+    <string name="persona_edit">Edit Persona</string>
+    <string name="appearance_section">Appearance</string>
+    <string name="backend_section">AI Engine Status</string>
+    <string name="data_section">Local Workspace Data</string>
+    <string name="clear_history">Clear all local history</string>
+    <string name="clear_history_confirm">Clear everything?</string>
+    <string name="clear_history_desc">All conversations and saved Studio outputs stored on this device will be deleted. Built-in personas remain available.</string>
+</resources>

@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "CloudUserProfile": {
+      "title": "CloudUserProfile",
+      "description": "Authenticated user cloud profile and Beat Catch high score.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1-80 chars)."
+        },
+        "bestGameScore": {
+          "type": "integer",
+          "description": "Best Beat Catch mini-game score."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["EN", "BN"],
+          "description": "Preferred UI language code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "bestGameScore", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Miku AI project synced to Firestore with custom instructions and installed skill IDs.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Project title (1-120 chars)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional project summary (0-500 chars)."
+        },
+        "customInstructions": {
+          "type": "string",
+          "description": "Optional per-project AI instructions (0-8000 chars)."
+        },
+        "installedSkillIds": {
+          "type": "array",
+          "description": "Bounded list of installed skill IDs (max 25)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "description", "customInstructions", "installedSkillIds", "createdAt", "updatedAt"]
+    },
+    "CloudArtifact": {
+      "title": "CloudArtifact",
+      "description": "Metadata summary of a saved Miku AI video, image, code, or document artifact.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Artifact title (1-160 chars)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["VIDEO", "IMAGE", "CODE", "DOCUMENT"],
+          "description": "Artifact category."
+        },
+        "language": {
+          "type": "string",
+          "description": "Source language label (0-40 chars)."
+        },
+        "previewSummary": {
+          "type": "string",
+          "description": "Compact preview snippet or description (0-2000 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "kind", "language", "previewSummary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/CloudUserProfile" },
+      "description": "Per-user cloud profile and mini-game best score."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Per-user synced Miku AI projects."
+    },
+    "/users/{userId}/artifacts/{artifactId}": {
+      "schema": { "$ref": "#/entities/CloudArtifact" },
+      "description": "Per-user synced Miku AI artifact metadata."
+    }
+  }
+}

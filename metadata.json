@@ -1,0 +1,6 @@
+{
+  "name": "Miku AI",
+  "description": "A sleek AI assistant workspace featuring streaming chat, image analysis, smart prompt studios, and cloud-synced conversation history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
